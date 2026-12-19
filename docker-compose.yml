@@ -1,0 +1,71 @@
+name: fintech-risk
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  etl:
+    build:
+      context: .
+      target: runtime
+      args:
+        INSTALL_BIGQUERY: ${INSTALL_BIGQUERY:-false}
+    image: fintech-risk-etl:latest
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_INPUT_DIR: /data/input
+      EXPORT_DIR: /app/exports
+    volumes:
+      - ${DATA_HOST_DIR:-./data/raw}:/data/input:ro
+      - ./data/warehouse:/app/data/warehouse
+      - ./exports:/app/exports
+      - ${GCP_CREDENTIALS_HOST_DIR:-./secrets}:/secrets:ro
+      - kaggle-cache:/app/.cache
+    logging: *default-logging
+
+  dashboard:
+    image: fintech-risk-etl:latest
+    depends_on:
+      etl:
+        condition: service_completed_successfully
+    environment:
+      EXPORT_DIR: /app/exports
+    command:
+      - python
+      - -m
+      - streamlit
+      - run
+      - dashboard/app.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      - ./data/warehouse:/app/data/warehouse
+      - ./exports:/app/exports:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    logging: *default-logging
+
+  tests:
+    build:
+      context: .
+      target: test
+    profiles: ["test"]
+    logging: *default-logging
+
+volumes:
+  kaggle-cache:
